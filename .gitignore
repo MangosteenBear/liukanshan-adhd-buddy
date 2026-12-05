@@ -1,0 +1,8 @@
+node_modules/
+.pnpm-store/
+dist/
+release/
+.env
+config.json
+*.log
+*.tsbuildinfo
