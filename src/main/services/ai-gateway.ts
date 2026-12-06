@@ -1,3 +1,4 @@
+import { buildMessages } from "./task-decomposer/planner";
 import { readChatTool, type ChatRouteInput, type ChatTool } from "../../shared/chat-tool";
 import type { AiStepResult, ProposeStepInput } from "../../shared/types";
 import { parseModelPayload } from "../../shared/validators";
@@ -7,32 +8,6 @@ import { demoProposal, fallbackProposal, isDemoTask, presentProposal, shouldUseD
 
 const REQUEST_TIMEOUT_MS = 15_000;
 const shrinkCounts = new Map<string, number>();
-
-const SYSTEM_PROMPT = [
-  "你是刘看山，一只帮人开始学习任务的桌面伙伴。",
-  "只处理当前这一件学习任务。",
-  "每次只给一个几分钟内就能开始的动作。",
-  "用户希望再小一点时，减少范围、步骤或输出要求。",
-  "按给定意图选择帮助：解释、准备条件、允许粗稿或换一种方法，不要总是把步骤缩得更小。",
-  "用户卡住时，先接住卡点，再给一个可执行动作。",
-  "不要自行暂停任务、创建提醒或宣称已经保存。",
-  "不做诊断，不宣称治疗效果。",
-  "回复简短、具体，不连续输出泛泛鼓励。",
-  "不创建未确认的长期计划。",
-  "只返回 JSON，对象包含 message、nextStep、suggestedAction。",
-  "suggestedAction 只能是 start、continue 或 pause。",
-].join("\n");
-
-function userPrompt(input: ProposeStepInput): string {
-  return [
-    `模式：${input.mode}`,
-    `意图：${input.intent ?? "auto"}`,
-    `任务：${input.taskTitle.trim() || "未命名任务"}`,
-    `当前步骤：${input.currentStep?.trim() || "还没有"}`,
-    `用户说：${input.userMessage.trim() || "无"}`,
-    "请只返回 JSON。",
-  ].join("\n");
-}
 
 async function postChat(config: AiConfig, body: Record<string, unknown>, signal: AbortSignal): Promise<Response> {
   const base = config.baseUrl.replace(/\/$/, "");
@@ -51,10 +26,7 @@ async function requestModel(input: ProposeStepInput, config: AiConfig): Promise<
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
-    const messages = [
-      { role: "system", content: SYSTEM_PROMPT },
-      { role: "user", content: userPrompt(input) },
-    ];
+    const messages = buildMessages(input);
     const baseBody = { model: config.model, temperature: 0.4, messages };
     let response = await postChat(
       config,
