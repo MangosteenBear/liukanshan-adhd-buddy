@@ -70,7 +70,7 @@ export function App() {
           }
         }}
       >
-        <Buddy pose={store.pose} still={still} />
+        <Buddy pose={store.pose} resting={store.resting} still={still} />
         {store.reminderMark && <span className="reminder-mark">记</span>}
         {!store.expanded && timerTag && <span className="timer-tag" role="timer" aria-live="off">{timerTag}</span>}
       </div>

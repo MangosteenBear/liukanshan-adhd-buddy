@@ -1412,6 +1412,7 @@ export function useTaskStore() {
 
   return {
     pose,
+    resting: interaction === "resting",
     settings,
     expanded: expanded === true,
     openFromPet,
