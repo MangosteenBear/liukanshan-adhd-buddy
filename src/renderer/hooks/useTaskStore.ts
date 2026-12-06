@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { shouldAutoWelcome, welcomeFor, type ChatWelcome, type WelcomeAction } from "../../shared/chat-care";
 import { ACTIVITY_MS, activityChoices, activityPose, requestActivity, type ActivityKind } from "../../shared/activity";
 import { AMBIENT_GAP_MS, ambientAllowed, nextAmbientPose } from "../../shared/ambient";
 import type { ChatAction, ChatChoice, ChatTool } from "../../shared/chat-tool";
@@ -28,6 +29,7 @@ import {
   type AppState,
   type HelpIntent,
   type InteractionState,
+  type LoadResult,
   type PetSettings,
   type Pose,
   type StepMode,
@@ -242,6 +244,9 @@ export function useTaskStore() {
   const [planReady, setPlanReady] = useState<DayPlan | null>(null);
   const [chatLines, setChatLines] = useState<ChatLine[]>([]);
   const [chatBusy, setChatBusy] = useState(false);
+  const [chatWelcome, setChatWelcome] = useState<ChatWelcome | null>(null);
+  const welcomeUsed = useRef(false);
+  const manuallyOpened = useRef(false);
   const [tray, setTray] = useState(false);
   const stateRef = useRef<AppState | null>(null);
   const planReadyRef = useRef<DayPlan | null>(null);
@@ -268,43 +273,43 @@ export function useTaskStore() {
   useEffect(() => {
     let cancelled = false;
     void (async () => {
+      const bridge = window.desktopBuddy;
+      let loaded: LoadResult;
       try {
-        const bridge = window.desktopBuddy;
-        const loaded = bridge
-          ? await bridge.loadState()
-          : { state: createInitialAppState(), notice: null };
-        if (cancelled) return;
-        remember(loaded.state);
-        if (loaded.notice) setStatus({ text: loaded.notice, tone: "warn" });
-        const current = activeTask(loaded.state);
-        if (loaded.notice) {
-          setExpanded(true);
-        } else if (current && (current.status === "active" || current.status === "paused" || current.status === "completed")) {
-          if (current.status !== "completed" && (current.status === "paused" || current.currentStep.trim())) setAwaitingContinue(true);
-          setExpanded(true);
-        } else {
-          setExpanded(false);
-        }
-        if (bridge) {
-          const stored = await bridge.loadSettings();
-          if (!cancelled) {
-            rememberSettings(stored);
-            setTray(stored.tray);
-          }
-        }
+        loaded = bridge ? await bridge.loadState() : { state: createInitialAppState(), notice: null };
       } catch {
-        if (!cancelled) {
-          remember(createInitialAppState());
-          setExpanded(false);
-          setStatus({ text: "上次的进度没能读出来，可以从一个新任务开始。", tone: "warn" });
-        }
-      } finally {
-        if (!cancelled) setReady(true);
+        loaded = { state: createInitialAppState(), notice: "上次的进度没能读出来，先陪你待着。" };
       }
+      if (cancelled) return;
+      remember(loaded.state);
+      let stored: PetSettings & { tray?: boolean } = createDefaultPetSettings();
+      let preferenceNotice: string | null = null;
+      if (bridge) {
+        try {
+          stored = await bridge.loadSettings();
+        } catch {
+          stored = { ...stored, doNotDisturb: true };
+          preferenceNotice = "陪伴偏好没能读出来，先安静待着。";
+        }
+      }
+      if (cancelled) return;
+      rememberSettings(stored);
+      setTray(stored.tray ?? false);
+      const current = activeTask(loaded.state);
+      const welcome = welcomeFor(current);
+      if (!welcomeUsed.current) {
+        setChatWelcome(welcome);
+        setChatLines([
+          { id: newId(), kind: "text", role: "buddy", text: welcome.message },
+          ...(welcome.step ? [{ id: newId(), kind: "plan" as const, text: `上次这一步：${welcome.step}` }] : []),
+          ...([loaded.notice, preferenceNotice].filter((text): text is string => Boolean(text)).map((text) => ({ id: newId(), kind: "text" as const, role: "buddy" as const, text }))),
+        ]);
+      }
+      if (current && current.status !== "completed" && (current.status === "paused" || current.currentStep.trim())) setAwaitingContinue(true);
+      if (!manuallyOpened.current) setExpanded(shouldAutoWelcome(stored));
+      setReady(true);
     })();
-    return () => {
-      cancelled = true;
-    };
+    return () => { cancelled = true; };
   }, []);
 
   useEffect(() => {
@@ -638,6 +643,7 @@ export function useTaskStore() {
   };
 
   const openFromPet = () => {
+    manuallyOpened.current = true;
     const opening = expanded !== true;
     setExpanded(opening);
     if (!opening) return;
@@ -983,6 +989,39 @@ export function useTaskStore() {
     setChatLines((items) => [...items, next].slice(-40));
   };
 
+  const respondToWelcome = async (action: WelcomeAction) => {
+    if (welcomeUsed.current || chatLock.current || busy || saving) return;
+    welcomeUsed.current = true;
+    setChatWelcome(null);
+    if (action === "quiet") {
+      beQuiet();
+      pushLine({ kind: "text", role: "buddy", text: "好呀，我在这儿安静待着。想聊时再叫我。" });
+      return;
+    }
+    if (action === "start") {
+      setQuiet(false);
+      pushLine({ kind: "text", role: "buddy", text: "好呀，不用先想清楚。说说手边的一样东西，或一件挂心的事就好。" });
+      return;
+    }
+    const current = activeTask(stateRef.current);
+    if (!current?.currentStep.trim() || current.status === "completed") return;
+    chatLock.current = true;
+    setChatBusy(true);
+    try {
+      if (await continueTask()) {
+        pushLine({ kind: "text", role: "buddy", text: "好，从这一步接着来。先做多少，由你决定。" });
+        pushLine({ kind: "plan", text: current.currentStep });
+      } else {
+        welcomeUsed.current = false;
+        setChatWelcome(welcomeFor(activeTask(stateRef.current)));
+        pushLine({ kind: "text", role: "buddy", text: "这次没能保存，原来的位置还在。可以稍后再来。" });
+      }
+    } finally {
+      chatLock.current = false;
+      setChatBusy(false);
+    }
+  };
+
   const reminderIso = (value: string): string | null => {
     const clock = todayAt(value);
     if (clock !== null) return new Date(clock).toISOString();
@@ -1186,6 +1225,8 @@ export function useTaskStore() {
     const trimmed = text.trim();
     const bridge = window.desktopBuddy;
     if (!trimmed || chatLock.current || busy || saving) return;
+    welcomeUsed.current = true;
+    setChatWelcome(null);
     chatLock.current = true;
     setChatBusy(true);
     try {
@@ -1706,9 +1747,11 @@ export function useTaskStore() {
     resting: interaction === "resting",
     chatLines,
     chatBusy,
+    chatWelcome,
+    respondToWelcome,
     submitChat,
     chooseChat,
-    collapseChat: () => setExpanded(false),
+    collapseChat: () => { manuallyOpened.current = true; setExpanded(false); },
     settings,
     expanded: expanded === true,
     openFromPet,

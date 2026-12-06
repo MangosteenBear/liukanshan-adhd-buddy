@@ -62,6 +62,8 @@ export function App() {
           busy={store.chatBusy}
           onSubmit={(text) => void store.submitChat(text)}
           onChoose={(option) => void store.chooseChat(option)}
+          welcome={store.chatWelcome}
+          onWelcome={(action) => void store.respondToWelcome(action)}
         />
       )}
       {!store.expanded && !still && !store.settings.doNotDisturb && !store.settings.hidden && store.reminderBubble && (

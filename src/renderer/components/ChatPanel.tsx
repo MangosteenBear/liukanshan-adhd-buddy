@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ChatChoice } from "../../shared/chat-tool";
 import type { ChatLine } from "../hooks/useTaskStore";
+import { LONG_WAIT_MESSAGE, LONG_WAIT_MS, WAIT_MESSAGE, type ChatWelcome, type WelcomeAction } from "../../shared/chat-care";
 
 export function ChatPanel({
   lines,
@@ -8,29 +9,45 @@ export function ChatPanel({
   busy,
   onSubmit,
   onChoose,
+  welcome,
+  onWelcome,
 }: {
   lines: ChatLine[];
   timerText: string | null;
   busy: boolean;
   onSubmit: (text: string) => void;
   onChoose: (option: ChatChoice) => void;
+  welcome: ChatWelcome | null;
+  onWelcome: (action: WelcomeAction) => void;
 }) {
   const [draft, setDraft] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
   const logRef = useRef<HTMLDivElement>(null);
+  const followRef = useRef(true);
+  const [longWait, setLongWait] = useState(false);
 
   useEffect(() => {
-    inputRef.current?.focus();
-  }, []);
+    if (!busy && document.activeElement === document.body) inputRef.current?.focus();
+  }, [busy]);
+
+  useEffect(() => {
+    setLongWait(false);
+    if (!busy) return;
+    const timer = window.setTimeout(() => setLongWait(true), LONG_WAIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [busy]);
 
   useEffect(() => {
     const log = logRef.current;
-    if (log) log.scrollTop = log.scrollHeight;
-  }, [lines, timerText]);
+    if (log && followRef.current) log.scrollTop = log.scrollHeight;
+  }, [lines, busy, longWait, welcome]);
 
   return (
     <section className="chat-panel" aria-label="和刘看山聊天">
-      <div className="chat-log" ref={logRef}>
+      <div className="chat-log" ref={logRef} onScroll={(event) => {
+        const log = event.currentTarget;
+        followRef.current = log.scrollHeight - log.scrollTop - log.clientHeight < 48;
+      }}>
         {lines.map((line) => {
           if (line.kind === "plan") {
             return <p key={line.id} className="chat-plan">{line.text}</p>;
@@ -54,6 +71,20 @@ export function ChatPanel({
           }
           return <p key={line.id} className={line.role === "user" ? "chat-user" : "chat-buddy"}>{line.text}</p>;
         })}
+        {welcome && (
+          <div className="chat-choices" aria-label="现在想怎样">
+            <button type="button" className="chat-choice" disabled={busy} onClick={() => {
+              onWelcome(welcome.step ? "continue" : "start");
+              inputRef.current?.focus();
+            }}>
+              {welcome.step ? "继续这一步" : "帮我起个头"}
+            </button>
+            <button type="button" className="chat-choice" disabled={busy} onClick={() => onWelcome("quiet")}>先陪我待会儿</button>
+          </div>
+        )}
+        {busy && <p className="chat-wait" role="status" aria-live="polite" aria-atomic="true">
+          <span aria-hidden="true">🐾 </span>{longWait ? LONG_WAIT_MESSAGE : WAIT_MESSAGE}
+        </p>}
         {timerText && <p className="chat-timer" role="timer">{timerText}</p>}
       </div>
       <form

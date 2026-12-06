@@ -106,6 +106,17 @@ button:focus-visible, input:focus-visible, .pet:focus-visible {
 
 .chat-form { margin-top: 10px; }
 
+.chat-wait {
+  align-self: flex-start;
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 12px;
+  color: #655674;
+  background: #f5eff9;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
 .chat-form input {
   width: 100%;
   padding: 10px 12px;
