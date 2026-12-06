@@ -1,3 +1,4 @@
+import type { ChatRouteInput, ChatTool } from "./chat-tool";
 import type { Reminder, ReminderCue, ReminderKind } from "./reminders";
 import type { TimerCommand, TimerUpdate, TimerView } from "./timer";
 
@@ -117,6 +118,7 @@ export interface DesktopBuddyApi {
   loadState(): Promise<LoadResult>;
   saveState(state: AppState): Promise<AppState>;
   proposeStep(input: ProposeStepInput): Promise<AiStepResult>;
+  routeChat(input: ChatRouteInput): Promise<ChatTool | null>;
   shrinkStep(input: ProposeStepInput): Promise<AiStepResult>;
   unstick(input: ProposeStepInput): Promise<AiStepResult>;
   setBuddyState(state: BuddyState): Promise<void>;

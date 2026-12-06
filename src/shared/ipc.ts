@@ -2,6 +2,7 @@ export const IPC_CHANNELS = {
   stateLoad: "state:load",
   stateSave: "state:save",
   aiProposeStep: "ai:propose-step",
+  aiRouteChat: "ai:route-chat",
   aiShrinkStep: "ai:shrink-step",
   aiUnstick: "ai:unstick",
   buddySetState: "buddy:set-state",

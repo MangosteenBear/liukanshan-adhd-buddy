@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ACTIVITY_MS, activityChoices, activityPose, requestActivity, type ActivityKind } from "../../shared/activity";
 import { AMBIENT_GAP_MS, ambientAllowed, nextAmbientPose } from "../../shared/ambient";
+import type { ChatAction, ChatChoice, ChatTool } from "../../shared/chat-tool";
 import { departureOccupancy, planDay, type DayPlan, type PlanBlock } from "../../shared/day-plan";
 import { poseFor, shouldHoldTimer, type TimerTouch } from "../../shared/interaction";
 import { classifyIntent, rejectionAfter } from "../../shared/intent";
@@ -34,7 +35,7 @@ import {
 } from "../../shared/types";
 import type { Reminder, ReminderCue } from "../../shared/reminders";
 import { REMINDER_CUE_MS } from "../../shared/reminders";
-import { sameStep, timerStep, type TimerStep } from "../../shared/timer";
+import { formatTimer, sameStep, timerStep, type TimerStep } from "../../shared/timer";
 
 export interface StatusNote {
   text: string;
@@ -96,6 +97,16 @@ export interface PanelPlan {
   onWish: (value: string) => void;
 }
 type CloseKind = "pause" | "finish";
+
+type ChatDraft =
+  | { kind: "text"; role: "user" | "buddy"; text: string }
+  | { kind: "plan"; text: string }
+  | { kind: "choices"; options: ChatChoice[] };
+
+export type ChatLine =
+  | { id: string; kind: "text"; role: "user" | "buddy"; text: string }
+  | { id: string; kind: "plan"; text: string }
+  | { id: string; kind: "choices"; options: ChatChoice[] };
 
 export interface TaskPanelModel {
   title: string;
@@ -229,8 +240,12 @@ export function useTaskStore() {
   const [planImportant, setPlanImportant] = useState(false);
   const [planWish, setPlanWish] = useState("");
   const [planReady, setPlanReady] = useState<DayPlan | null>(null);
+  const [chatLines, setChatLines] = useState<ChatLine[]>([]);
+  const [chatBusy, setChatBusy] = useState(false);
   const [tray, setTray] = useState(false);
   const stateRef = useRef<AppState | null>(null);
+  const planReadyRef = useRef<DayPlan | null>(null);
+  const chatLock = useRef(false);
   const settingsRef = useRef(settings);
   const requestRef = useRef(0);
   const savingRef = useRef(false);
@@ -400,7 +415,7 @@ export function useTaskStore() {
     const bridge = window.desktopBuddy;
     if (!bridge) {
       setStatus({ text: "请在桌面窗口里使用刘看山。", tone: "warn" });
-      return;
+      return null;
     }
     const token = ++requestRef.current;
     setBusy(true);
@@ -414,7 +429,7 @@ export function useTaskStore() {
         setBusy(false);
         setAwaitingProposal(false);
       }
-      return;
+      return null;
     }
     try {
       const input = { ...fields, mode, requestId: `${Date.now()}-${token}`, intent: fields.intent ?? "auto" };
@@ -423,7 +438,7 @@ export function useTaskStore() {
         : mode === "unstick"
           ? await bridge.unstick(input)
           : await bridge.proposeStep(input);
-      if (token !== requestRef.current) return;
+      if (token !== requestRef.current) return null;
       setProposal(result);
       setStuck(false);
       setComposer(null);
@@ -438,8 +453,9 @@ export function useTaskStore() {
       } else {
         setStatus(null);
       }
+      return result;
     } catch {
-      if (token !== requestRef.current) return;
+      if (token !== requestRef.current) return null;
       const step = fields.currentStep?.trim();
       setProposal({
         requestId: `${Date.now()}-${token}`,
@@ -454,6 +470,13 @@ export function useTaskStore() {
       setQuiet(false);
       setWords(null);
       setStatus({ text: "模型暂不可用。下面是本地建议，确认后才会保存。", tone: "warn" });
+      return {
+        requestId: `${Date.now()}-${token}`,
+        message: "模型暂不可用。",
+        nextStep: step || `用一句话写下：${fields.taskTitle.trim() || "这件事"}`,
+        suggestedAction: "continue" as const,
+        source: "fallback" as const,
+      };
     } finally {
       if (token === requestRef.current) {
         setBusy(false);
@@ -564,8 +587,10 @@ export function useTaskStore() {
       setComposer(null);
       setTitleInput("");
       setNoteList(false);
+      return true;
     } catch {
       setStatus({ text: "没能记下。", tone: "warn" });
+      return false;
     }
   };
 
@@ -648,13 +673,13 @@ export function useTaskStore() {
   const complete = async () => {
     const state = stateRef.current;
     const current = activeTask(state);
-    if (!state || !current?.currentStep || busy) return;
+    if (!state || !current?.currentStep || busy) return false;
     const now = new Date().toISOString();
     try {
       await persist(upsertTask(state, completeStep(current, now), now), "已保存");
     } catch {
       setStatus({ text: "还没能保存，任务还在原来的地方。", tone: "warn" });
-      return;
+      return false;
     }
     await ask("start", {
       taskTitle: current.title,
@@ -662,6 +687,7 @@ export function useTaskStore() {
       userMessage: `我完成了：${current.currentStep}`,
       intent: "auto",
     });
+    return true;
   };
 
   const runClose = async (kind: CloseKind) => {
@@ -672,7 +698,7 @@ export function useTaskStore() {
     if (!state || !current || busy) {
       setCloseFailed(true);
       setStatus({ text: "还没能保存，任务还在原来的地方。", tone: "warn" });
-      return;
+      return false;
     }
     const now = new Date().toISOString();
     const next = kind === "pause" ? pauseTask(current, now) : finishTask(current, now);
@@ -690,9 +716,11 @@ export function useTaskStore() {
       window.clearTimeout(closeTimer.current);
       closeTimer.current = window.setTimeout(() => setJustClosed(false), 1600);
       setAwaitingContinue(kind === "pause");
+      return true;
     } catch {
       setCloseFailed(true);
       setStatus({ text: "还没能保存，任务还在原来的地方。", tone: "warn" });
+      return false;
     }
   };
 
@@ -705,18 +733,19 @@ export function useTaskStore() {
   const continueTask = async () => {
     const state = stateRef.current;
     const current = activeTask(state);
-    if (!state || !current) return;
+    if (!state || !current) return false;
     if (current.status === "paused") {
       const now = new Date().toISOString();
       try {
         await persist(upsertTask(state, resumeTask(current, now), now), "已保存");
       } catch {
         setStatus({ text: "还没能保存，任务还在原来的地方。", tone: "warn" });
-        return;
+        return false;
       }
     }
     setAwaitingContinue(false);
     setQuiet(false);
+    return true;
   };
 
   const endSession = async () => {
@@ -913,16 +942,18 @@ export function useTaskStore() {
       setPlanReady({ ok: false, step: null, minutes: 0, reason: "今天要守的时间已经过去了。", window: null });
       return;
     }
-    setPlanReady(planDay({
+    const ready = planDay({
       now,
       until,
       blocks: [...departureOccupancy(reminders, now), ...planBlocks],
       wish: planWish,
-    }));
+    });
+    planReadyRef.current = ready;
+    setPlanReady(ready);
   };
 
   const acceptPlan = async () => {
-    const ready = planReady;
+    const ready = planReadyRef.current ?? planReady;
     if (!ready?.ok || !ready.step || savingRef.current) return;
     const state = stateRef.current ?? createInitialAppState();
     const current = activeTask(state);
@@ -934,13 +965,273 @@ export function useTaskStore() {
       await persist(upsertTask(state, confirmStep(base, ready.step, nowIso), nowIso));
       setStatus({ text: "时间已经排好。", tone: "saved" });
       setComposer(null);
+      planReadyRef.current = null;
       setPlanReady(null);
       setPlanBlocks([]);
       setPlanWish("");
       setQuiet(false);
       setAwaitingContinue(false);
+      return true;
     } catch {
       setStatus({ text: "还没能保存，任务还在原来的地方。", tone: "warn" });
+      return false;
+    }
+  };
+
+  const pushLine = (line: ChatDraft) => {
+    const next = { ...line, id: newId() } as ChatLine;
+    setChatLines((items) => [...items, next].slice(-40));
+  };
+
+  const reminderIso = (value: string): string | null => {
+    const clock = todayAt(value);
+    if (clock !== null) return new Date(clock).toISOString();
+    const parsed = Date.parse(value);
+    if (Number.isNaN(parsed)) return null;
+    return new Date(parsed).toISOString();
+  };
+
+  const runChatAction = async (action: ChatAction, text: string) => {
+    const bridge = window.desktopBuddy;
+    if (!bridge) {
+      pushLine({ kind: "text", role: "buddy", text: "请在桌面窗口里使用刘看山。" });
+      return;
+    }
+    if (action.tool === "reply") {
+      try {
+        const current = activeTask(stateRef.current);
+        const result = await bridge.proposeStep({
+          requestId: newId(),
+          taskTitle: current?.title || text,
+          currentStep: current?.currentStep,
+          userMessage: text,
+          mode: "start",
+          intent: "auto",
+        });
+        setProposal(result);
+        pushLine({ kind: "text", role: "buddy", text: result.message });
+        if (result.nextStep && result.nextStep !== result.message) {
+          pushLine({ kind: "plan", text: result.nextStep });
+        }
+      } catch {
+        pushLine({ kind: "text", role: "buddy", text: "这次没能答上。" });
+      }
+      return;
+    }
+    if (action.tool === "startTimer") {
+      let step = timerStep(stateRef.current);
+      if (!step) {
+        const state = stateRef.current ?? createInitialAppState();
+        const current = activeTask(state);
+        const now = new Date().toISOString();
+        const title = current?.title || text.trim();
+        if (!title) {
+          pushLine({ kind: "text", role: "buddy", text: "这次没能完成。" });
+          return;
+        }
+        const base = current ?? createTask(newId(), title, "", now);
+        try {
+          const saved = await persist(upsertTask(state, confirmStep(base, text.trim() || title, now), now));
+          step = timerStep(saved);
+        } catch {
+          pushLine({ kind: "text", role: "buddy", text: "还没能保存，任务还在原来的地方。" });
+          return;
+        }
+      }
+      if (!step) {
+        pushLine({ kind: "text", role: "buddy", text: "这次没能完成。" });
+        return;
+      }
+      try {
+        const view = await bridge.commandTimer({ type: "start", step, minutes: action.args.minutes });
+        const remaining = view.session ? formatTimer(view.session.remainingMs) : "";
+        pushLine({ kind: "text", role: "buddy", text: remaining ? `开始计时。${remaining}` : "开始计时。" });
+      } catch {
+        pushLine({ kind: "text", role: "buddy", text: "计时操作未能完成，请再试一次。" });
+      }
+      return;
+    }
+    if (action.tool === "pauseTimer" || action.tool === "resumeTimer" || action.tool === "endTimer" || action.tool === "extendTimer" || action.tool === "breakTimer") {
+      const type = action.tool === "pauseTimer" ? "pause"
+        : action.tool === "resumeTimer" ? "resume"
+          : action.tool === "endTimer" ? "end"
+            : action.tool === "extendTimer" ? "extend"
+              : "break";
+      try {
+        const current = await bridge.getTimer();
+        if (!current.session) {
+          pushLine({ kind: "text", role: "buddy", text: "计时操作未能完成，请再试一次。" });
+          return;
+        }
+        const view = await bridge.commandTimer({ type, sessionId: current.session.id });
+        const remaining = view.session ? formatTimer(view.session.remainingMs) : "";
+        const label = type === "pause" ? "已暂停计时。"
+          : type === "resume" ? "开始计时。"
+            : type === "break" ? "开始休息。"
+              : type === "extend" ? "再做 5 分钟。"
+                : "这轮结束了。";
+        pushLine({ kind: "text", role: "buddy", text: remaining ? `${label}${remaining}` : label });
+      } catch {
+        pushLine({ kind: "text", role: "buddy", text: "计时操作未能完成，请再试一次。" });
+      }
+      return;
+    }
+    if (action.tool === "planDay") {
+      const until = todayAt("23:00");
+      const now = Date.now();
+      if (until === null || until <= now) {
+        pushLine({ kind: "text", role: "buddy", text: "今天要守的时间已经过去了。" });
+        return;
+      }
+      const ready = planDay({
+        now,
+        until,
+        blocks: departureOccupancy(reminders, now),
+        wish: action.args.wish,
+      });
+      planReadyRef.current = ready;
+      setPlanReady(ready);
+      setPlanWish(action.args.wish);
+      if (!ready.ok || !ready.step) {
+        pushLine({ kind: "text", role: "buddy", text: ready.reason });
+        return;
+      }
+      pushLine({ kind: "plan", text: ready.step });
+      return;
+    }
+    if (action.tool === "confirmPlan") {
+      const saved = await acceptPlan();
+      pushLine({
+        kind: "text",
+        role: "buddy",
+        text: saved ? "时间已经排好。" : "还没能保存，任务还在原来的地方。",
+      });
+      return;
+    }
+    if (action.tool === "parkNote") {
+      const saved = await saveParked(action.args.text);
+      pushLine({ kind: "text", role: "buddy", text: saved ? "记下了。" : "没能记下。" });
+      return;
+    }
+    if (action.tool === "createReminder") {
+      const eventAt = reminderIso(action.args.eventAt);
+      if (!eventAt) {
+        pushLine({ kind: "text", role: "buddy", text: "没能记下提醒。" });
+        return;
+      }
+      try {
+        const next = await bridge.createReminder({
+          kind: action.args.kind,
+          purpose: action.args.purpose,
+          eventAt,
+          ...(action.args.kind === "departure" ? { leadMinutes: action.args.leadMinutes ?? 15 } : {}),
+        });
+        setReminders(next);
+        pushLine({ kind: "text", role: "buddy", text: "提醒已记下。" });
+      } catch (error) {
+        const failed = error instanceof Error && error.message.includes("已经过去");
+        pushLine({ kind: "text", role: "buddy", text: failed ? "这个时间已经过去了。" : "没能记下提醒。" });
+      }
+      return;
+    }
+    if (action.tool === "play" || action.tool === "stretch" || action.tool === "look") {
+      const decision = requestActivity(activity, action.tool, Date.now(), focusRunning);
+      if (decision.action === "refuse") {
+        pushLine({ kind: "text", role: "buddy", text: "这次没能完成。" });
+        return;
+      }
+      await startActivity(action.tool);
+      if (decision.action === "exit") {
+        pushLine({ kind: "text", role: "buddy", text: "这轮停了。" });
+        return;
+      }
+      pushLine({ kind: "text", role: "buddy", text: action.tool === "play" ? "玩一会儿。" : "歇一下。" });
+      return;
+    }
+    if (action.tool === "pauseTask") {
+      const saved = await runClose("pause");
+      pushLine({ kind: "text", role: "buddy", text: saved ? "已保存" : "还没能保存，任务还在原来的地方。" });
+      return;
+    }
+    if (action.tool === "continueTask") {
+      const saved = await continueTask();
+      pushLine({ kind: "text", role: "buddy", text: saved ? "已保存" : "还没能保存，任务还在原来的地方。" });
+      return;
+    }
+    if (action.tool === "completeStep") {
+      const saved = await complete();
+      pushLine({ kind: "text", role: "buddy", text: saved ? "已保存" : "还没能保存，任务还在原来的地方。" });
+      return;
+    }
+    if (action.tool === "shrinkStep") {
+      const current = activeTask(stateRef.current);
+      const result = await ask("shrink", {
+        taskTitle: current?.title || text,
+        currentStep: current?.currentStep,
+        userMessage: text || "再小一点",
+        intent: "shrink",
+      });
+      if (!result) {
+        pushLine({ kind: "text", role: "buddy", text: "这次没能答上。" });
+        return;
+      }
+      pushLine({ kind: "text", role: "buddy", text: result.message });
+      if (result.nextStep && result.nextStep !== result.message) {
+        pushLine({ kind: "plan", text: result.nextStep });
+      }
+    }
+  };
+
+  const submitChat = async (text: string) => {
+    const trimmed = text.trim();
+    const bridge = window.desktopBuddy;
+    if (!trimmed || chatLock.current || busy || saving) return;
+    chatLock.current = true;
+    setChatBusy(true);
+    try {
+      pushLine({ kind: "text", role: "user", text: trimmed });
+      if (!bridge) {
+        pushLine({ kind: "text", role: "buddy", text: "请在桌面窗口里使用刘看山。" });
+        return;
+      }
+      const current = activeTask(stateRef.current);
+      let routed: ChatTool | null = null;
+      try {
+        routed = await bridge.routeChat({
+          text: trimmed,
+          taskTitle: current?.title ?? "",
+          currentStep: current?.currentStep ?? "",
+          focusRunning,
+        });
+      } catch {
+        routed = null;
+      }
+      if (!routed) {
+        pushLine({ kind: "text", role: "buddy", text: "这次没能判断你要做哪一件。" });
+        return;
+      }
+      if (routed.message) pushLine({ kind: "text", role: "buddy", text: routed.message });
+      if (routed.tool === "choose") {
+        pushLine({ kind: "choices", options: routed.options });
+      } else {
+        await runChatAction(routed, trimmed);
+      }
+    } finally {
+      chatLock.current = false;
+      setChatBusy(false);
+    }
+  };
+
+  const chooseChat = async (option: ChatChoice) => {
+    if (chatLock.current || busy || saving) return;
+    chatLock.current = true;
+    setChatBusy(true);
+    try {
+      pushLine({ kind: "text", role: "user", text: option.label });
+      await runChatAction({ tool: option.tool, args: option.args } as ChatAction, option.label);
+    } finally {
+      chatLock.current = false;
+      setChatBusy(false);
     }
   };
 
@@ -961,14 +1252,14 @@ export function useTaskStore() {
     const media = window.matchMedia("(prefers-reduced-motion: reduce)");
     const publish = () => {
       void window.desktopBuddy?.setReminderActivity({
-        composing,
+        composing: composing || expanded === true,
         still: settings.reduceMotion || media.matches,
       });
     };
     publish();
     media.addEventListener("change", publish);
     return () => media.removeEventListener("change", publish);
-  }, [composing, settings.reduceMotion]);
+  }, [composing, expanded, settings.reduceMotion]);
 
   useEffect(() => {
     const media = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -1413,6 +1704,11 @@ export function useTaskStore() {
   return {
     pose,
     resting: interaction === "resting",
+    chatLines,
+    chatBusy,
+    submitChat,
+    chooseChat,
+    collapseChat: () => setExpanded(false),
     settings,
     expanded: expanded === true,
     openFromPet,

@@ -1,4 +1,4 @@
-import { useEffect, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { useEffect, useRef, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 
 export function useHitTest(dragging: RefObject<boolean>, expanded: boolean): void {
   useEffect(() => {
@@ -20,7 +20,10 @@ export function useHitTest(dragging: RefObject<boolean>, expanded: boolean): voi
   }, [dragging, expanded]);
 }
 
-export function usePetDrag(dragging: RefObject<boolean>, onClick: () => void) {
+const DOUBLE_CLICK_MS = 300;
+
+export function usePetDrag(dragging: RefObject<boolean>, onDoubleClick: () => void) {
+  const lastClickAt = useRef(0);
   return (event: ReactPointerEvent<HTMLElement>) => {
     if (event.button !== 0) return;
     const startX = event.screenX;
@@ -42,7 +45,17 @@ export function usePetDrag(dragging: RefObject<boolean>, onClick: () => void) {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       dragging.current = false;
-      if (!moved) onClick();
+      if (moved) {
+        lastClickAt.current = 0;
+        return;
+      }
+      const now = Date.now();
+      if (now - lastClickAt.current <= DOUBLE_CLICK_MS) {
+        lastClickAt.current = 0;
+        onDoubleClick();
+        return;
+      }
+      lastClickAt.current = now;
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);

@@ -4,7 +4,7 @@ import { timerCommandSchema, timerStep } from "../shared/timer";
 import type { AppState, BuddyState, StepMode, WindowLayout } from "../shared/types";
 import { appStateSchema, proposeStepSchema, readPetSettings } from "../shared/validators";
 import { loadAiConfig } from "./services/ai-config";
-import { createProposal, fallbackProposal } from "./services/ai-gateway";
+import { createProposal, fallbackProposal, routeChat } from "./services/ai-gateway";
 import { saveState } from "./services/storage-service";
 import { prepareForSave } from "./services/task-service";
 import { sameTaskMachine } from "../shared/task";
@@ -78,6 +78,18 @@ export function registerIpcHandlers(
   });
 
   ipcMain.handle(IPC_CHANNELS.aiProposeStep, (_event, payload: unknown) => propose("start", payload));
+  ipcMain.handle(IPC_CHANNELS.aiRouteChat, (_event, payload: unknown) => {
+    const source = asRecord(payload);
+    const text = typeof source.text === "string" ? source.text : "";
+    const taskTitle = typeof source.taskTitle === "string" ? source.taskTitle : "";
+    const currentStep = typeof source.currentStep === "string" ? source.currentStep : "";
+    return routeChat({
+      text,
+      taskTitle,
+      currentStep,
+      focusRunning: source.focusRunning === true,
+    }, loadAiConfig());
+  });
   for (const [channel, mode] of [
     [IPC_CHANNELS.aiShrinkStep, "shrink"], [IPC_CHANNELS.aiUnstick, "unstick"],
   ] as const) {
