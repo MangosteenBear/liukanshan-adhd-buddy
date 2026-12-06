@@ -2,21 +2,21 @@ import { useEffect, useRef, useState } from "react";
 import { formatTimer } from "../shared/timer";
 import type { Pose } from "../shared/types";
 import { Buddy } from "./components/Buddy";
-import { TaskPanel } from "./components/TaskPanel";
+import { ChatPanel } from "./components/ChatPanel";
 import { useTaskStore } from "./hooks/useTaskStore";
 import { useTimerStore } from "./hooks/useTimerStore";
 import { useHitTest, usePetDrag } from "./hooks/useWindowChrome";
 
 const poseLabel: Record<Pose, string> = {
-  sit: "刘看山在安静待着，点击展开",
-  lookup: "刘看山在听，点击展开",
-  read: "刘看山在看书，点击展开",
-  closeBook: "刘看山合上了书，点击展开",
-  ack: "刘看山在，点击展开",
-  draw: "刘看山在画画，点击展开",
-  pack: "刘看山在整理背包，点击展开",
-  play: "刘看山在玩，点击展开",
-  stretch: "刘看山在伸展，点击展开",
+  sit: "刘看山在安静待着，双击打开聊天",
+  lookup: "刘看山在听，双击打开聊天",
+  read: "刘看山在看书，双击打开聊天",
+  closeBook: "刘看山合上了书，双击打开聊天",
+  ack: "刘看山在，双击打开聊天",
+  draw: "刘看山在画画，双击打开聊天",
+  pack: "刘看山在整理背包，双击打开聊天",
+  play: "刘看山在玩，双击打开聊天",
+  stretch: "刘看山在伸展，双击打开聊天",
 };
 
 export function App() {
@@ -31,6 +31,20 @@ export function App() {
   const dragging = useRef(false);
   useHitTest(dragging, store.expanded);
   const onPetPointerDown = usePetDrag(dragging, store.openFromPet);
+  const timerText = session
+    ? `${session.status === "paused" ? "已暂停 " : session.phase === "break" ? "休息 " : ""}${formatTimer(session.remainingMs)}`
+    : null;
+
+  useEffect(() => {
+    if (!store.expanded) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      store.collapseChat();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [store.expanded, store.collapseChat]);
 
   useEffect(() => {
     const media = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -41,7 +55,15 @@ export function App() {
 
   return (
     <div className="stage">
-      {store.expanded && <TaskPanel model={store.panel} timer={timer} />}
+      {store.expanded && (
+        <ChatPanel
+          lines={store.chatLines}
+          timerText={timerText}
+          busy={store.chatBusy}
+          onSubmit={(text) => void store.submitChat(text)}
+          onChoose={(option) => void store.chooseChat(option)}
+        />
+      )}
       {!store.expanded && !still && !store.settings.doNotDisturb && !store.settings.hidden && store.reminderBubble && (
         <span className="timer-bubble reminder-bubble" aria-hidden="true">{store.reminderBubble}</span>
       )}
@@ -56,7 +78,7 @@ export function App() {
         data-interactive
         role="button"
         tabIndex={0}
-        aria-label={!store.expanded && session?.status === "elapsed" ? "时间到了，点击展开" : poseLabel[store.pose]}
+        aria-label={!store.expanded && session?.status === "elapsed" ? "时间到了，双击打开聊天" : poseLabel[store.pose]}
         aria-expanded={store.expanded}
         onPointerDown={onPetPointerDown}
         onContextMenu={(event) => {
@@ -70,7 +92,7 @@ export function App() {
           }
         }}
       >
-        <Buddy pose={store.pose} still={still} />
+        <Buddy pose={store.pose} resting={store.resting} still={still} />
         {store.reminderMark && <span className="reminder-mark">记</span>}
         {!store.expanded && timerTag && <span className="timer-tag" role="timer" aria-live="off">{timerTag}</span>}
       </div>

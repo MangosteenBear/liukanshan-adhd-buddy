@@ -6,3 +6,5 @@ release/
 config.json
 *.log
 *.tsbuildinfo
+assets/__MACOSX/
+assets/刘看山素材/

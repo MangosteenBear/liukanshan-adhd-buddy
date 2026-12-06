@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type { IpcRendererEvent } from "electron";
+import type { ChatRouteInput, ChatTool } from "../shared/chat-tool";
 import type { Reminder, ReminderCue } from "../shared/reminders";
 import type { TimerUpdate } from "../shared/timer";
 import type { AppState, BuddyState, DesktopBuddyApi, LoadResult, PetSettings, ProposeStepInput, WindowLayout } from "../shared/types";
@@ -8,6 +9,7 @@ const IPC_CHANNELS = {
   stateLoad: "state:load",
   stateSave: "state:save",
   aiProposeStep: "ai:propose-step",
+  aiRouteChat: "ai:route-chat",
   aiShrinkStep: "ai:shrink-step",
   aiUnstick: "ai:unstick",
   buddySetState: "buddy:set-state",
@@ -36,6 +38,7 @@ const api: DesktopBuddyApi = {
   loadState: () => ipcRenderer.invoke(IPC_CHANNELS.stateLoad) as Promise<LoadResult>,
   saveState: (state: AppState) => ipcRenderer.invoke(IPC_CHANNELS.stateSave, state) as Promise<AppState>,
   proposeStep: (input: ProposeStepInput) => ipcRenderer.invoke(IPC_CHANNELS.aiProposeStep, input),
+  routeChat: (input: ChatRouteInput) => ipcRenderer.invoke(IPC_CHANNELS.aiRouteChat, input) as Promise<ChatTool | null>,
   shrinkStep: (input: ProposeStepInput) => ipcRenderer.invoke(IPC_CHANNELS.aiShrinkStep, input),
   unstick: (input: ProposeStepInput) => ipcRenderer.invoke(IPC_CHANNELS.aiUnstick, input),
   setBuddyState: (state: BuddyState) => ipcRenderer.invoke(IPC_CHANNELS.buddySetState, state),
