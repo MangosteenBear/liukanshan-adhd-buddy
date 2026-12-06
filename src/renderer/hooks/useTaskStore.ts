@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { shouldAutoWelcome, welcomeFor, type ChatWelcome, type WelcomeAction } from "../../shared/chat-care";
 import { ACTIVITY_MS, activityChoices, activityPose, requestActivity, type ActivityKind } from "../../shared/activity";
 import { AMBIENT_GAP_MS, ambientAllowed, nextAmbientPose } from "../../shared/ambient";
-import type { ChatAction, ChatChoice, ChatTool } from "../../shared/chat-tool";
+import { chatMemoryForTask, rememberChat, type ChatMemory, type ChatAction, type ChatChoice, type ChatTool } from "../../shared/chat-tool";
 import { departureOccupancy, planDay, type DayPlan, type PlanBlock } from "../../shared/day-plan";
 import { poseFor, shouldHoldTimer, type TimerTouch } from "../../shared/interaction";
 import { classifyIntent, rejectionAfter } from "../../shared/intent";
@@ -108,7 +108,7 @@ type ChatDraft =
 export type ChatLine =
   | { id: string; kind: "text"; role: "user" | "buddy"; text: string }
   | { id: string; kind: "plan"; text: string }
-  | { id: string; kind: "choices"; options: ChatChoice[] };
+  | { id: string; kind: "choices"; options: ChatChoice[]; consumed?: boolean };
 
 export interface TaskPanelModel {
   title: string;
@@ -244,6 +244,7 @@ export function useTaskStore() {
   const [planReady, setPlanReady] = useState<DayPlan | null>(null);
   const [chatLines, setChatLines] = useState<ChatLine[]>([]);
   const [chatBusy, setChatBusy] = useState(false);
+  const chatMemory = useRef<ChatMemory>({ taskId: null, history: [], contextSummary: "" });
   const [chatWelcome, setChatWelcome] = useState<ChatWelcome | null>(null);
   const welcomeUsed = useRef(false);
   const manuallyOpened = useRef(false);
@@ -1000,7 +1001,7 @@ export function useTaskStore() {
     }
     if (action === "start") {
       setQuiet(false);
-      pushLine({ kind: "text", role: "buddy", text: "好呀，不用先想清楚。说说手边的一样东西，或一件挂心的事就好。" });
+      pushLine({ kind: "text", role: "buddy", text: "好呀，你今天想做什么？" });
       return;
     }
     const current = activeTask(stateRef.current);
@@ -1230,12 +1231,14 @@ export function useTaskStore() {
     chatLock.current = true;
     setChatBusy(true);
     try {
+      setChatLines((items) => items.map((line) => line.kind === "choices" ? { ...line, consumed: true } : line));
       pushLine({ kind: "text", role: "user", text: trimmed });
       if (!bridge) {
         pushLine({ kind: "text", role: "buddy", text: "请在桌面窗口里使用刘看山。" });
         return;
       }
       const current = activeTask(stateRef.current);
+      chatMemory.current = chatMemoryForTask(chatMemory.current, current?.id ?? null);
       let routed: ChatTool | null = null;
       try {
         routed = await bridge.routeChat({
@@ -1243,6 +1246,8 @@ export function useTaskStore() {
           taskTitle: current?.title ?? "",
           currentStep: current?.currentStep ?? "",
           focusRunning,
+          history: chatMemory.current.history,
+          contextSummary: chatMemory.current.contextSummary,
         });
       } catch {
         routed = null;
@@ -1251,7 +1256,9 @@ export function useTaskStore() {
         pushLine({ kind: "text", role: "buddy", text: "这次没能判断你要做哪一件。" });
         return;
       }
+      chatMemory.current = rememberChat(chatMemory.current, trimmed, routed);
       if (routed.message) pushLine({ kind: "text", role: "buddy", text: routed.message });
+      if (routed.tool === "reply" && routed.message.trim()) return;
       if (routed.tool === "choose") {
         pushLine({ kind: "choices", options: routed.options });
       } else {
@@ -1265,10 +1272,13 @@ export function useTaskStore() {
 
   const chooseChat = async (option: ChatChoice) => {
     if (chatLock.current || busy || saving) return;
+    if (!chatLines.some((line) => line.kind === "choices" && !line.consumed && line.options.includes(option))) return;
     chatLock.current = true;
     setChatBusy(true);
     try {
+      setChatLines((items) => items.map((line) => line.kind === "choices" ? { ...line, consumed: true } : line));
       pushLine({ kind: "text", role: "user", text: option.label });
+      chatMemory.current = rememberChat(chatMemory.current, option.label, { tool: "reply", args: {}, message: "" });
       await runChatAction({ tool: option.tool, args: option.args } as ChatAction, option.label);
     } finally {
       chatLock.current = false;

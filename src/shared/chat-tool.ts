@@ -50,15 +50,60 @@ export interface ChatChoice {
   args: ChatAction["args"];
 }
 
-export type ChatTool =
+export type ChatTool = (
   | (ChatAction & { message: string })
-  | { tool: "choose"; message: string; options: ChatChoice[] };
+  | { tool: "choose"; message: string; options: ChatChoice[] }
+) & { contextSummary?: string };
+
+export interface ChatTurn {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export interface ChatMemory {
+  taskId: string | null;
+  history: ChatTurn[];
+  contextSummary: string;
+}
+
+export function chatMemoryForTask(memory: ChatMemory, taskId: string | null): ChatMemory {
+  return memory.taskId === taskId ? memory : { taskId, history: [], contextSummary: "" };
+}
+
+export function readChatContext(value: { history?: unknown; contextSummary?: unknown }) {
+  const history: ChatTurn[] = [];
+  if (Array.isArray(value.history)) {
+    for (const item of value.history.slice(-24)) {
+      if (!item || typeof item !== "object") continue;
+      const { role, content } = item as { role?: unknown; content?: unknown };
+      if ((role === "user" || role === "assistant") && typeof content === "string" && content.trim()) {
+        history.push({ role, content: content.trim().slice(0, 1600) });
+      }
+    }
+  }
+  return {
+    history,
+    contextSummary: typeof value.contextSummary === "string" ? value.contextSummary.trim().slice(0, 1200) : "",
+  };
+}
+
+export function rememberChat(memory: ChatMemory, text: string, reply: ChatTool): ChatMemory {
+  return {
+    taskId: memory.taskId,
+    ...readChatContext({
+      history: [...memory.history, { role: "user", content: text }, ...(reply.message ? [{ role: "assistant", content: reply.message }] : [])],
+      contextSummary: reply.contextSummary ?? memory.contextSummary,
+    }),
+  };
+}
 
 export interface ChatRouteInput {
   text: string;
   taskTitle: string;
   currentStep: string;
   focusRunning: boolean;
+  history?: ChatTurn[];
+  contextSummary?: string;
 }
 
 export function readAction(tool: unknown, args: unknown): ChatAction | null {
@@ -83,8 +128,11 @@ export function readChatTool(text: string): ChatTool | null {
     return null;
   }
   if (!payload || typeof payload !== "object") return null;
-  const record = payload as { tool?: unknown; args?: unknown; message?: unknown };
+  const record = payload as { tool?: unknown; args?: unknown; message?: unknown; contextSummary?: unknown };
   const message = readMessage(record.message);
+  const context = typeof record.contextSummary === "string"
+    ? { contextSummary: readChatContext(record).contextSummary }
+    : {};
   if (record.tool === "choose") {
     const raw = record.args && typeof record.args === "object"
       ? (record.args as { options?: unknown }).options
@@ -97,13 +145,14 @@ export function readChatTool(text: string): ChatTool | null {
       const action = readAction(option.tool, option.args);
       const label = typeof option.label === "string" ? option.label.trim() : "";
       if (!action || !label || action.tool === "reply") continue;
+      if (options.some((item) => item.tool === action.tool && JSON.stringify(item.args) === JSON.stringify(action.args))) continue;
       options.push({ label, tool: action.tool, args: action.args });
-      if (options.length === 4) break;
+      if (options.length === 2) break;
     }
     if (options.length < 2) return null;
-    return { tool: "choose", message, options };
+    return { tool: "choose", message, options, ...context };
   }
   const action = readAction(record.tool, record.args);
   if (!action) return null;
-  return { ...action, message };
+  return { ...action, message, ...context };
 }

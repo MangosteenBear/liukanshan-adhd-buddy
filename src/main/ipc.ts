@@ -1,5 +1,6 @@
 import { ipcMain } from "electron";
 import { IPC_CHANNELS } from "../shared/ipc";
+import { readChatContext } from "../shared/chat-tool";
 import { timerCommandSchema, timerStep } from "../shared/timer";
 import type { AppState, BuddyState, StepMode, WindowLayout } from "../shared/types";
 import { appStateSchema, proposeStepSchema, readPetSettings } from "../shared/validators";
@@ -88,6 +89,7 @@ export function registerIpcHandlers(
       taskTitle,
       currentStep,
       focusRunning: source.focusRunning === true,
+      ...readChatContext(source),
     }, loadAiConfig());
   });
   for (const [channel, mode] of [

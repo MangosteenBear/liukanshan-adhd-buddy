@@ -60,7 +60,7 @@ export function ChatPanel({
                     key={option.label}
                     type="button"
                     className="chat-choice"
-                    disabled={busy}
+                    disabled={busy || line.consumed === true}
                     onClick={() => onChoose(option)}
                   >
                     {option.label}
