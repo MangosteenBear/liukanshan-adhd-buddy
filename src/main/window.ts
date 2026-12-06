@@ -4,7 +4,7 @@ import type { WindowLayout } from "../shared/types";
 
 const DEV_SERVER_URL = "http://127.0.0.1:5173";
 const COLLAPSED = { width: 156, height: 176 };
-const EXPANDED = { width: 392, height: 560 };
+const EXPANDED = { width: 392, height: 640 };
 
 let mainWindow: BrowserWindow | null = null;
 
@@ -12,7 +12,7 @@ export function getMainWindow(): BrowserWindow | null {
   return mainWindow;
 }
 
-export function createMainWindow(): BrowserWindow {
+export function createMainWindow(visible = true): BrowserWindow {
   const workArea = screen.getPrimaryDisplay().workArea;
   const window = new BrowserWindow({
     x: workArea.x + workArea.width - COLLAPSED.width - 16,
@@ -45,7 +45,7 @@ export function createMainWindow(): BrowserWindow {
   window.setAlwaysOnTop(true, "floating");
   window.once("ready-to-show", () => {
     window.setIgnoreMouseEvents(true, { forward: true });
-    window.show();
+    if (visible) window.show();
   });
   window.on("closed", () => {
     if (mainWindow === window) mainWindow = null;

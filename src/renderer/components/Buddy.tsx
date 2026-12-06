@@ -1,11 +1,22 @@
-import type { BuddyState } from "../../shared/types";
+import type { Pose } from "../../shared/types";
 
-export function Buddy({ state }: { state: BuddyState }) {
-  const visual = state === "working" ? "working" : state === "completed" ? "completed" : "idle";
+const mark: Partial<Record<Pose, string>> = {
+  read: "书",
+  closeBook: "签",
+  lookup: "抬",
+  ack: "嗯",
+  draw: "画",
+  pack: "包",
+  play: "叶",
+  stretch: "伸",
+};
+
+export function Buddy({ pose, still }: { pose: Pose; still: boolean }) {
+  const badge = mark[pose] ?? null;
   return (
-    <div className={`buddy buddy-${visual}`} aria-hidden="true">
+    <div className={`buddy buddy-${pose}${still ? " buddy-still" : ""}`} aria-hidden="true">
       <div className="buddy-face">刘</div>
-      {visual === "working" && <span className="buddy-book">书</span>}
+      {badge && <span className="buddy-book">{badge}</span>}
     </div>
   );
 }

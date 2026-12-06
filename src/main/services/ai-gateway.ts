@@ -1,6 +1,7 @@
 import type { AiStepResult, ProposeStepInput } from "../../shared/types";
 import { parseModelPayload } from "../../shared/validators";
 import { loadAiConfig, type AiConfig } from "./ai-config";
+import { shouldAskModel } from "../../shared/intent";
 import { demoProposal, fallbackProposal, isDemoTask, presentProposal, shouldUseDemoScript } from "./ai-proposals";
 
 const REQUEST_TIMEOUT_MS = 15_000;
@@ -11,7 +12,9 @@ const SYSTEM_PROMPT = [
   "只处理当前这一件学习任务。",
   "每次只给一个几分钟内就能开始的动作。",
   "用户希望再小一点时，减少范围、步骤或输出要求。",
+  "按给定意图选择帮助：解释、准备条件、允许粗稿或换一种方法，不要总是把步骤缩得更小。",
   "用户卡住时，先接住卡点，再给一个可执行动作。",
+  "不要自行暂停任务、创建提醒或宣称已经保存。",
   "不做诊断，不宣称治疗效果。",
   "回复简短、具体，不连续输出泛泛鼓励。",
   "不创建未确认的长期计划。",
@@ -22,6 +25,7 @@ const SYSTEM_PROMPT = [
 function userPrompt(input: ProposeStepInput): string {
   return [
     `模式：${input.mode}`,
+    `意图：${input.intent ?? "auto"}`,
     `任务：${input.taskTitle.trim() || "未命名任务"}`,
     `当前步骤：${input.currentStep?.trim() || "还没有"}`,
     `用户说：${input.userMessage.trim() || "无"}`,
@@ -77,6 +81,7 @@ async function requestModel(input: ProposeStepInput, config: AiConfig): Promise<
 }
 
 export async function createProposal(input: ProposeStepInput, config: AiConfig = loadAiConfig()): Promise<AiStepResult> {
+  if (!shouldAskModel(input.intent ?? "auto")) return presentProposal(fallbackProposal(input), input);
   if (shouldUseDemoScript(input, config)) {
     const count = input.mode === "shrink" ? (shrinkCounts.get(input.taskTitle) ?? 0) : 0;
     if (input.mode === "shrink") shrinkCounts.set(input.taskTitle, count + 1);

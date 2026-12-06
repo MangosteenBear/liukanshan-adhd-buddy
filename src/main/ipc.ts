@@ -1,11 +1,16 @@
 import { ipcMain } from "electron";
 import { IPC_CHANNELS } from "../shared/ipc";
+import { timerCommandSchema, timerStep } from "../shared/timer";
 import type { AppState, BuddyState, StepMode, WindowLayout } from "../shared/types";
-import { appStateSchema, proposeStepSchema } from "../shared/validators";
+import { appStateSchema, proposeStepSchema, readPetSettings } from "../shared/validators";
 import { loadAiConfig } from "./services/ai-config";
 import { createProposal, fallbackProposal } from "./services/ai-gateway";
 import { saveState } from "./services/storage-service";
 import { prepareForSave } from "./services/task-service";
+import { sameTaskMachine } from "../shared/task";
+import type { TimerService } from "./services/timer-service";
+import type { Presence } from "./presence";
+import type { ReminderService } from "./services/reminder-service";
 import { moveWindowBy, setWindowIgnoreMouse, setWindowLayout } from "./window";
 
 interface StateStore {
@@ -35,32 +40,54 @@ async function propose(mode: StepMode, payload: unknown) {
   return createProposal(parsed.data, loadAiConfig());
 }
 
-export function registerIpcHandlers(store: StateStore): void {
+export function registerIpcHandlers(
+  store: StateStore,
+  timer: TimerService,
+  presence: Presence,
+  reminders: ReminderService,
+): void {
+  const save = (state: AppState) => {
+    const next = prepareForSave(state);
+    return timer.saveTaskChange(next, () => saveState(next), store.setState);
+  };
+
   ipcMain.handle(IPC_CHANNELS.stateLoad, () => ({ state: store.getState(), notice: store.getNotice() }));
 
   ipcMain.handle(IPC_CHANNELS.stateSave, async (_event, payload: unknown) => {
     const parsed = appStateSchema.safeParse(payload);
     if (!parsed.success) throw new Error("还没能保存，请再试一次");
-    const saved = await saveState(prepareForSave(parsed.data));
-    store.setState(saved);
-    return saved;
+    const next = prepareForSave(parsed.data);
+    if (sameTaskMachine(store.getState(), next)) {
+      const saved = await saveState(next);
+      store.setState(saved);
+      return saved;
+    }
+    return save(parsed.data);
   });
 
   ipcMain.handle(IPC_CHANNELS.buddySetState, async (_event, state: BuddyState) => {
     if (!BUDDY_STATES.has(state)) throw new Error("无法切换角色状态");
-    const saved = await saveState(
-      prepareForSave({
-        ...store.getState(),
-        buddyState: state,
-        updatedAt: new Date().toISOString(),
-      }),
-    );
-    store.setState(saved);
+    await save({ ...store.getState(), buddyState: state, updatedAt: new Date().toISOString() });
+  });
+
+  ipcMain.handle(IPC_CHANNELS.timerGet, () => timer.read());
+  ipcMain.handle(IPC_CHANNELS.timerCommand, (_event, payload: unknown) => {
+    const parsed = timerCommandSchema.safeParse(payload);
+    if (!parsed.success) throw new Error("无法执行计时操作");
+    return timer.command(parsed.data, store.getState());
   });
 
   ipcMain.handle(IPC_CHANNELS.aiProposeStep, (_event, payload: unknown) => propose("start", payload));
-  ipcMain.handle(IPC_CHANNELS.aiShrinkStep, (_event, payload: unknown) => propose("shrink", payload));
-  ipcMain.handle(IPC_CHANNELS.aiUnstick, (_event, payload: unknown) => propose("unstick", payload));
+  for (const [channel, mode] of [
+    [IPC_CHANNELS.aiShrinkStep, "shrink"], [IPC_CHANNELS.aiUnstick, "unstick"],
+  ] as const) {
+    ipcMain.handle(channel, (_event, payload: unknown) => {
+      const state = store.getState();
+      const step = timerStep(state);
+      if (step) timer.command({ type: "hold", step }, state);
+      return propose(mode, payload);
+    });
+  }
 
   ipcMain.handle(IPC_CHANNELS.windowClosePanel, () => {
     setWindowLayout("collapsed");
@@ -80,4 +107,21 @@ export function registerIpcHandlers(store: StateStore): void {
     if (typeof dx !== "number" || typeof dy !== "number") return;
     moveWindowBy(dx, dy);
   });
+
+  ipcMain.handle(IPC_CHANNELS.settingsLoad, () => ({ ...presence.getSettings(), tray: presence.trayAvailable }));
+  ipcMain.handle(IPC_CHANNELS.settingsSave, (_event, payload: unknown) => {
+    const parsed = readPetSettings(payload);
+    if (!parsed) throw new Error("设置没能保存");
+    return presence.update(parsed);
+  });
+  ipcMain.handle(IPC_CHANNELS.remindersLoad, () => reminders.read());
+  ipcMain.handle(IPC_CHANNELS.remindersCreate, (_event, payload: unknown) => reminders.create(payload));
+  ipcMain.handle(IPC_CHANNELS.remindersCancel, (_event, id: unknown) => {
+    if (typeof id !== "string") throw new Error("没能取消。");
+    return reminders.cancel(id);
+  });
+  ipcMain.handle(IPC_CHANNELS.remindersActivity, (_event, payload: unknown) => reminders.setActivity(payload));
+  ipcMain.handle(IPC_CHANNELS.windowShowMenu, () => presence.showMenu());
+  ipcMain.handle(IPC_CHANNELS.windowHide, () => presence.hideToTray());
+  ipcMain.handle(IPC_CHANNELS.windowQuit, () => presence.quit());
 }

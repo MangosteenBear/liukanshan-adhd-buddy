@@ -1,41 +1,78 @@
-import { useRef } from "react";
+import { useEffect, useRef, useState } from "react";
+import { formatTimer } from "../shared/timer";
+import type { Pose } from "../shared/types";
 import { Buddy } from "./components/Buddy";
 import { TaskPanel } from "./components/TaskPanel";
 import { useTaskStore } from "./hooks/useTaskStore";
+import { useTimerStore } from "./hooks/useTimerStore";
 import { useHitTest, usePetDrag } from "./hooks/useWindowChrome";
 
-const buddyLabel = {
-  idle: "刘看山待机，点击展开",
-  working: "刘看山正在陪学，点击展开",
-  paused: "刘看山在等你继续，点击展开",
-  completed: "这一步已经完成，点击展开",
-} as const;
+const poseLabel: Record<Pose, string> = {
+  sit: "刘看山在安静待着，点击展开",
+  lookup: "刘看山在听，点击展开",
+  read: "刘看山在看书，点击展开",
+  closeBook: "刘看山合上了书，点击展开",
+  ack: "刘看山在，点击展开",
+  draw: "刘看山在画画，点击展开",
+  pack: "刘看山在整理背包，点击展开",
+  play: "刘看山在玩，点击展开",
+  stretch: "刘看山在伸展，点击展开",
+};
 
 export function App() {
   const store = useTaskStore();
+  const timer = useTimerStore(store.expanded);
+  const session = timer.view.session;
+  const [systemStill, setSystemStill] = useState(() => window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  const still = store.settings.reduceMotion || store.settings.doNotDisturb || systemStill;
+  const timerTag = session?.status === "elapsed" ? "时间到了" : session
+    ? `${session.status === "paused" ? "已暂停 " : session.phase === "break" ? "休息 " : ""}${formatTimer(session.remainingMs)}`
+    : null;
   const dragging = useRef(false);
   useHitTest(dragging, store.expanded);
-  const onPetPointerDown = usePetDrag(dragging, store.togglePanel);
+  const onPetPointerDown = usePetDrag(dragging, store.openFromPet);
+
+  useEffect(() => {
+    const media = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const apply = () => setSystemStill(media.matches);
+    media.addEventListener("change", apply);
+    return () => media.removeEventListener("change", apply);
+  }, []);
 
   return (
     <div className="stage">
-      {store.expanded && <TaskPanel model={store.panel} />}
+      {store.expanded && <TaskPanel model={store.panel} timer={timer} />}
+      {!store.expanded && !still && !store.settings.doNotDisturb && !store.settings.hidden && store.reminderBubble && (
+        <span className="timer-bubble reminder-bubble" aria-hidden="true">{store.reminderBubble}</span>
+      )}
+      {!store.expanded && !store.settings.doNotDisturb && !store.reminderBubble && timer.bubble && (
+        <span className="timer-bubble" aria-hidden="true">
+          {timer.bubble === "focus-ended" ? "这轮时间到了" : "休息时间到了"}
+        </span>
+      )}
+      <div className="visually-hidden" role="status" aria-atomic="true">{store.reminderSpoken || timer.spoken}</div>
       <div
         className="pet"
         data-interactive
         role="button"
         tabIndex={0}
-        aria-label={buddyLabel[store.buddyState]}
+        aria-label={!store.expanded && session?.status === "elapsed" ? "时间到了，点击展开" : poseLabel[store.pose]}
         aria-expanded={store.expanded}
         onPointerDown={onPetPointerDown}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          void window.desktopBuddy?.showMenu();
+        }}
         onKeyDown={(event) => {
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
-            store.togglePanel();
+            store.openFromPet();
           }
         }}
       >
-        <Buddy state={store.buddyState} />
+        <Buddy pose={store.pose} still={still} />
+        {store.reminderMark && <span className="reminder-mark">记</span>}
+        {!store.expanded && timerTag && <span className="timer-tag" role="timer" aria-live="off">{timerTag}</span>}
       </div>
     </div>
   );
