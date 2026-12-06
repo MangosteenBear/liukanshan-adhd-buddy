@@ -6,12 +6,13 @@
   "main": "dist/electron/main/main.js",
   "scripts": {
     "dev": "tsc -p tsconfig.electron.json && concurrently -k \"vite --host 127.0.0.1\" \"wait-on http://127.0.0.1:5173 && electron .\"",
-    "test": "tsc -p tsconfig.electron.json && node --test dist/electron/shared/task.test.js dist/electron/shared/intent.test.js dist/electron/shared/reminders.test.js dist/electron/shared/ambient.test.js dist/electron/shared/appearance.test.js dist/electron/shared/chat-tool.test.js dist/electron/shared/activity.test.js dist/electron/shared/day-plan.test.js dist/electron/main/services/ai-gateway.test.js dist/electron/main/services/timer-service.test.js dist/electron/main/services/task-decomposer/planner.test.js dist/electron/shared/chat-care.test.js",
+    "test": "tsc -p tsconfig.electron.json && node --test dist/electron/shared/task.test.js dist/electron/shared/intent.test.js dist/electron/shared/reminders.test.js dist/electron/shared/ambient.test.js dist/electron/shared/appearance.test.js dist/electron/shared/chat-tool.test.js dist/electron/shared/activity.test.js dist/electron/shared/day-plan.test.js dist/electron/main/services/ai-gateway.test.js dist/electron/main/services/timer-service.test.js dist/electron/main/services/task-decomposer/planner.test.js dist/electron/shared/chat-care.test.js && node --test scripts/chat-ui.test.cjs",
     "build:electron": "tsc -p tsconfig.electron.json",
     "build:renderer": "vite build",
     "build": "tsc -p tsconfig.electron.json && vite build",
     "start": "electron .",
-    "package": "tsc -p tsconfig.electron.json && vite build && electron-builder"
+    "package": "tsc -p tsconfig.electron.json && vite build && electron-builder",
+    "test:ui": "node --test scripts/chat-ui.test.cjs"
   },
   "dependencies": {
     "react": "^19.0.0",
@@ -28,6 +29,8 @@
     "concurrently": "^9.1.2",
     "electron": "^34.0.0",
     "electron-builder": "^25.1.8",
+    "esbuild": "0.25.12",
+    "jsdom": "26.1.0",
     "typescript": "^5.7.2",
     "vite": "^6.0.7",
     "wait-on": "^8.0.1"

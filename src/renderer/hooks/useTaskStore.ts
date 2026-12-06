@@ -1260,7 +1260,7 @@ export function useTaskStore() {
       }
       if (!routed) {
         chatMemory.current = rememberChat(chatMemory.current, trimmed, { tool: "reply", args: {}, message: "" });
-        pushLine({ kind: "text", role: "buddy", text: "这次没能判断你要做哪一件。" });
+        pushLine({ kind: "text", role: "buddy", text: "这次没接上。我还记着你刚才说的。" });
         return;
       }
       chatMemory.current = rememberChat(chatMemory.current, trimmed, routed);
