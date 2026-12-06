@@ -8,7 +8,7 @@ import { loadAiConfig } from "./services/ai-config";
 import { createProposal, fallbackProposal, routeChat } from "./services/ai-gateway";
 import { saveState } from "./services/storage-service";
 import { prepareForSave } from "./services/task-service";
-import { sameTaskMachine } from "../shared/task";
+import { activeTask, sameTaskMachine } from "../shared/task";
 import type { TimerService } from "./services/timer-service";
 import type { Presence } from "./presence";
 import type { ReminderService } from "./services/reminder-service";
@@ -90,6 +90,7 @@ export function registerIpcHandlers(
       currentStep,
       focusRunning: source.focusRunning === true,
       ...readChatContext(source),
+      completedSteps: activeTask(store.getState())?.completedSteps ?? [],
     }, loadAiConfig());
   });
   for (const [channel, mode] of [

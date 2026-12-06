@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { chatMemoryForTask, readChatContext, readChatTool, rememberChat, type ChatMemory } from "./chat-tool";
+import { chatDisplayMessage, chatGuidance, chatMemoryForTask, readChatContext, readChatTool, rememberChat, type ChatMemory } from "./chat-tool";
 
 test("未知工具、20 分钟和空提醒都读不到调用", () => {
   assert.equal(readChatTool("不是 JSON"), null);
@@ -86,4 +86,48 @@ test("对话数据不允许系统角色且限制历史和摘要长度", () => {
   assert.equal(context.history.length, 24);
   assert(context.history.every((item) => item.role === "user" && item.content.length === 1600));
   assert.equal(context.contextSummary.length, 1200);
+});
+
+test("连续两次澄清用尽预算，直接回答后不沿用旧的追问轮次", () => {
+  let memory: ChatMemory = { taskId: null, history: [], contextSummary: "" };
+  memory = rememberChat(memory, "不知道做什么", { tool: "reply", args: {}, message: "手边有什么材料？", replyKind: "question" });
+  assert.equal(chatGuidance(memory).clarificationQuestionsLeft, 1);
+  memory = rememberChat(memory, "不知道", { tool: "reply", args: {}, message: "有纸吗？", replyKind: "question" });
+  assert.equal(chatGuidance(memory).clarificationQuestionsLeft, 0);
+  memory = rememberChat(memory, "还是不知道", { tool: "reply", args: {}, message: "可以先安静待着。", replyKind: "support" });
+  assert.equal(chatGuidance(memory).clarificationQuestionsLeft, 2);
+});
+
+test("多轮交流后提示梳理，已梳理后不会每轮都重来", () => {
+  let memory: ChatMemory = { taskId: null, history: [], contextSummary: "" };
+  for (let index = 0; index < 3; index++) memory = rememberChat(memory, `信息${index}`, { tool: "reply", args: {}, message: "收到这条信息。", replyKind: "answer" });
+  assert.equal(chatGuidance(memory).recapDue, true);
+  memory = rememberChat(memory, "又想到一点", { tool: "reply", args: {}, message: "已知目标和卡点，暂时先处理一件。", replyKind: "recap" });
+  assert.equal(chatGuidance(memory).recapDue, false);
+  assert.equal(chatGuidance(chatMemoryForTask(memory, "new-task")).recapDue, false);
+});
+
+test("当前建议必须包含停止条件，陪伴和追问不携带行动卡片", () => {
+  const focus = { action: "圈出例题中一个不认识的符号", stopWhen: "圈出一个就停" };
+  const reply = readChatTool(JSON.stringify({ tool: "reply", args: {}, message: "先只标出卡住的位置。", replyKind: "action", focus }));
+  assert.deepEqual(reply?.focus, focus);
+  assert.equal(readChatTool(JSON.stringify({ tool: "reply", args: {}, message: "我在。", replyKind: "support", focus }))?.focus, undefined);
+  assert.equal(readChatTool(JSON.stringify({ tool: "reply", args: {}, message: "考哪科？", replyKind: "question", focus }))?.focus, undefined);
+  assert.equal(readChatTool(JSON.stringify({ tool: "reply", args: {}, message: "先圈一个。", replyKind: "action", focus: { action: focus.action } }))?.focus, undefined);
+  assert.equal(readChatTool(JSON.stringify({ tool: "reply", args: {}, message: "先圈一个。", replyKind: "action", focus: { action: "两题各圈一个符号", stopWhen: "圈第一个就停" } }))?.focus, undefined);
+});
+
+test("建议进入对话时标为未确认完成，不冒充完成记录", () => {
+  const memory = rememberChat({ taskId: "math", history: [], contextSummary: "" }, "怎么开始", {
+    tool: "reply", args: {}, message: "先标一个卡点。", replyKind: "action", focus: { action: "圈出一个符号", stopWhen: "圈完一个就停" },
+  });
+  assert.match(memory.history.at(-1)?.content ?? "", /未确认完成的建议/);
+  assert.equal(memory.history.at(-1)?.kind, "action");
+});
+
+test("有行动卡片时正文不重复当前一步，没有卡片时完整保留解释", () => {
+  const reply = { tool: "reply" as const, args: {}, message: "已知：明天考试。\n卡点：符号不认识。\n\n现在只做这一步：圈一个符号。", focus: { action: "圈一个符号", stopWhen: "圈一个就停" } };
+  assert.equal(chatDisplayMessage(reply), "已知：明天考试。\n卡点：符号不认识。");
+  assert.equal(chatDisplayMessage({ ...reply, focus: undefined }), reply.message);
+  assert.equal(chatDisplayMessage({ ...reply, message: "∫表示积分。" }), "∫表示积分。");
 });

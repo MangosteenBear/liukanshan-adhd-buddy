@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { ChatChoice } from "../../shared/chat-tool";
+import type { ChatFocus } from "../../shared/chat-tool";
 import type { ChatLine } from "../hooks/useTaskStore";
 import { LONG_WAIT_MESSAGE, LONG_WAIT_MS, WAIT_MESSAGE, type ChatWelcome, type WelcomeAction } from "../../shared/chat-care";
 
@@ -11,6 +12,7 @@ export function ChatPanel({
   onChoose,
   welcome,
   onWelcome,
+  focus,
 }: {
   lines: ChatLine[];
   timerText: string | null;
@@ -19,6 +21,7 @@ export function ChatPanel({
   onChoose: (option: ChatChoice) => void;
   welcome: ChatWelcome | null;
   onWelcome: (action: WelcomeAction) => void;
+  focus?: ChatFocus | null;
 }) {
   const [draft, setDraft] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
@@ -40,7 +43,7 @@ export function ChatPanel({
   useEffect(() => {
     const log = logRef.current;
     if (log && followRef.current) log.scrollTop = log.scrollHeight;
-  }, [lines, busy, longWait, welcome]);
+  }, [lines, busy, longWait, welcome, focus]);
 
   return (
     <section className="chat-panel" aria-label="和刘看山聊天">
@@ -85,6 +88,11 @@ export function ChatPanel({
         {busy && <p className="chat-wait" role="status" aria-live="polite" aria-atomic="true">
           <span aria-hidden="true">🐾 </span>{longWait ? LONG_WAIT_MESSAGE : WAIT_MESSAGE}
         </p>}
+        {!busy && focus && <div className="chat-focus" aria-label="当前建议，尚未确认完成">
+          <p className="chat-focus-label">现在只做</p>
+          <p>{focus.action}</p>
+          <p className="chat-focus-stop">做到这里就停：{focus.stopWhen}</p>
+        </div>}
         {timerText && <p className="chat-timer" role="timer">{timerText}</p>}
       </div>
       <form

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { shouldAutoWelcome, welcomeFor, type ChatWelcome, type WelcomeAction } from "../../shared/chat-care";
 import { ACTIVITY_MS, activityChoices, activityPose, requestActivity, type ActivityKind } from "../../shared/activity";
 import { AMBIENT_GAP_MS, ambientAllowed, nextAmbientPose } from "../../shared/ambient";
-import { chatMemoryForTask, rememberChat, type ChatMemory, type ChatAction, type ChatChoice, type ChatTool } from "../../shared/chat-tool";
+import { chatDisplayMessage, chatMemoryForTask, rememberChat, type ChatFocus, type ChatMemory, type ChatAction, type ChatChoice, type ChatTool } from "../../shared/chat-tool";
 import { departureOccupancy, planDay, type DayPlan, type PlanBlock } from "../../shared/day-plan";
 import { poseFor, shouldHoldTimer, type TimerTouch } from "../../shared/interaction";
 import { classifyIntent, rejectionAfter } from "../../shared/intent";
@@ -244,6 +244,7 @@ export function useTaskStore() {
   const [planReady, setPlanReady] = useState<DayPlan | null>(null);
   const [chatLines, setChatLines] = useState<ChatLine[]>([]);
   const [chatBusy, setChatBusy] = useState(false);
+  const [chatFocus, setChatFocus] = useState<ChatFocus | null>(null);
   const chatMemory = useRef<ChatMemory>({ taskId: null, history: [], contextSummary: "" });
   const [chatWelcome, setChatWelcome] = useState<ChatWelcome | null>(null);
   const welcomeUsed = useRef(false);
@@ -624,6 +625,9 @@ export function useTaskStore() {
   };
 
   const beQuiet = () => {
+    setChatFocus(null);
+    setActivity(null);
+    setActivityEnded(false);
     setQuiet(true);
     setComfort(false);
     setWords(null);
@@ -1231,6 +1235,7 @@ export function useTaskStore() {
     chatLock.current = true;
     setChatBusy(true);
     try {
+      setChatFocus(null);
       setChatLines((items) => items.map((line) => line.kind === "choices" ? { ...line, consumed: true } : line));
       pushLine({ kind: "text", role: "user", text: trimmed });
       if (!bridge) {
@@ -1248,16 +1253,24 @@ export function useTaskStore() {
           focusRunning,
           history: chatMemory.current.history,
           contextSummary: chatMemory.current.contextSummary,
+          completedSteps: current?.completedSteps ?? [],
         });
       } catch {
         routed = null;
       }
       if (!routed) {
+        chatMemory.current = rememberChat(chatMemory.current, trimmed, { tool: "reply", args: {}, message: "" });
         pushLine({ kind: "text", role: "buddy", text: "这次没能判断你要做哪一件。" });
         return;
       }
       chatMemory.current = rememberChat(chatMemory.current, trimmed, routed);
-      if (routed.message) pushLine({ kind: "text", role: "buddy", text: routed.message });
+      if (routed.tool === "reply") {
+        if (routed.replyKind === "support") beQuiet();
+        else if (routed.replyKind) setQuiet(false);
+      }
+      setChatFocus(routed.tool === "reply" && (routed.replyKind === "action" || routed.replyKind === "recap") ? routed.focus ?? null : null);
+      const message = chatDisplayMessage(routed);
+      if (message) pushLine({ kind: "text", role: "buddy", text: message });
       if (routed.tool === "reply" && routed.message.trim()) return;
       if (routed.tool === "choose") {
         pushLine({ kind: "choices", options: routed.options });
@@ -1277,6 +1290,7 @@ export function useTaskStore() {
     setChatBusy(true);
     try {
       setChatLines((items) => items.map((line) => line.kind === "choices" ? { ...line, consumed: true } : line));
+      setChatFocus(null);
       pushLine({ kind: "text", role: "user", text: option.label });
       chatMemory.current = rememberChat(chatMemory.current, option.label, { tool: "reply", args: {}, message: "" });
       await runChatAction({ tool: option.tool, args: option.args } as ChatAction, option.label);
@@ -1317,7 +1331,7 @@ export function useTaskStore() {
     const allowed = () => ambientAllowed({
       interaction,
       focusRunning,
-      quietCompanion: settings.companion === "quiet",
+      quietCompanion: settings.companion === "quiet" || quiet,
       reduceMotion: settings.reduceMotion,
       systemStill: media.matches,
       doNotDisturb: settings.doNotDisturb,
@@ -1340,6 +1354,7 @@ export function useTaskStore() {
     interaction,
     focusRunning,
     settings.companion,
+    quiet,
     settings.reduceMotion,
     settings.doNotDisturb,
     settings.hidden,
@@ -1757,6 +1772,7 @@ export function useTaskStore() {
     resting: interaction === "resting",
     chatLines,
     chatBusy,
+    chatFocus,
     chatWelcome,
     respondToWelcome,
     submitChat,
