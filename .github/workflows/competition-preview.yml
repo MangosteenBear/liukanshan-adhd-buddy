@@ -1,0 +1,71 @@
+name: Competition Windows preview
+
+on:
+  push:
+    branches: [feat/competition-download]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: competition-windows-preview
+  cancel-in-progress: false
+
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --global pnpm@10.34.9
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec node node_modules/electron/install.js
+      - run: pnpm test
+      - run: pnpm exec tsc -p tsconfig.json --noEmit
+      - run: pnpm build
+      - name: Package Windows portable preview
+        run: pnpm exec electron-builder --win portable --x64 --publish never -c.artifactName=liukanshan-adhd-buddy-0.1.0-preview-win-x64.exe
+      - name: Check packaged resources and cold launch
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $asar = 'release/win-unpacked/resources/app.asar'
+          $entries = pnpm --package=@electron/asar@3.4.1 dlx asar list $asar
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot inspect application archive' }
+          if ($entries -match '(^|[\\/])(config\.json|\.env|state\.json|timer\.json|ai-profiles\.json)$') { throw 'Private runtime data found in archive' }
+          if (-not ($entries -match 'assets[\\/]liukanshan[\\/]idle.png')) { throw 'Character assets missing' }
+          $exe = Get-ChildItem 'release/win-unpacked' -Filter '*.exe' | Select-Object -First 1
+          $app = Start-Process -FilePath $exe.FullName -PassThru -RedirectStandardOutput 'release/startup-stdout.log' -RedirectStandardError 'release/startup-stderr.log'
+          Start-Sleep -Seconds 12
+          $app.Refresh()
+          if ($app.HasExited) { Get-Content 'release/startup-stderr.log'; throw "Application exited during cold launch: $($app.ExitCode)" }
+          Stop-Process -Id $app.Id -Force
+          Write-Output 'Windows runner cold-launch smoke passed; not a human UI or performance acceptance test.'
+      - name: Prepare public download files
+        shell: pwsh
+        run: |
+          Copy-Item 'docs/参赛体验指南.md' 'release/START-HERE.md'
+          $exe = Get-Item 'release/liukanshan-adhd-buddy-0.1.0-preview-win-x64.exe'
+          $sum = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$sum  $($exe.Name)" | Set-Content -Encoding ascii 'release/SHA256SUMS.txt'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-preview-and-evidence
+          path: |
+            release/*.exe
+            release/*.md
+            release/*.txt
+            release/startup-*.log
+          retention-days: 14
+      - name: Publish preview download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          gh release create hackathon-preview-20261207 --target $env:GITHUB_SHA --title '刘看山 ADHD 学习伙伴 · Windows 参赛预览版' --prerelease --notes-file docs/参赛体验指南.md release/liukanshan-adhd-buddy-0.1.0-preview-win-x64.exe release/START-HERE.md release/SHA256SUMS.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Release publication failed' }
