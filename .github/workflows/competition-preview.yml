@@ -29,7 +29,7 @@ jobs:
       - run: pnpm exec tsc -p tsconfig.json --noEmit
       - run: pnpm build
       - name: Package Windows portable preview
-        run: pnpm exec electron-builder --win portable --x64 --publish never -c.artifactName=liukanshan-adhd-buddy-0.1.0-preview-win-x64.exe
+        run: pnpm exec electron-builder --win portable --x64 --publish never "--config.artifactName=liukanshan-adhd-buddy-0.1.0-preview-win-x64.exe"
       - name: Check packaged resources and cold launch
         shell: pwsh
         run: |
