@@ -603,7 +603,7 @@ test("trimHistoryToContext 与 routeChat 按 contextWindow 裁剪较旧历史并
         apiKey: "sk-history",
         model: "gpt-4.1-mini",
         apiFormat: "responses",
-        contextWindow: 4096,
+        contextWindow: 6144,
         maxOutputTokens: 1024,
       });
       const routed = await routeChat({

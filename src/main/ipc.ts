@@ -1,6 +1,6 @@
 import { ipcMain } from "electron";
-import type { ChatHistoryItem } from "../shared/chat-tool";
 import { IPC_CHANNELS } from "../shared/ipc";
+import { readChatContext } from "../shared/chat-tool";
 import { timerCommandSchema, timerStep } from "../shared/timer";
 import type { AppState, BuddyState, StepMode, WindowLayout } from "../shared/types";
 import { appStateSchema, proposeStepSchema, readPetSettings, saveAiConfigSchema, testAiConfigSchema } from "../shared/validators";
@@ -15,7 +15,7 @@ import {
 import { createProposal, fallbackProposal, routeChat, testAiConnection } from "./services/ai-gateway";
 import { saveState } from "./services/storage-service";
 import { prepareForSave } from "./services/task-service";
-import { sameTaskMachine } from "../shared/task";
+import { activeTask, sameTaskMachine } from "../shared/task";
 import type { TimerService } from "./services/timer-service";
 import type { Presence } from "./presence";
 import type { ReminderService } from "./services/reminder-service";
@@ -116,23 +116,13 @@ export function registerIpcHandlers(
     const text = typeof source.text === "string" ? source.text : "";
     const taskTitle = typeof source.taskTitle === "string" ? source.taskTitle : "";
     const currentStep = typeof source.currentStep === "string" ? source.currentStep : "";
-    const history: ChatHistoryItem[] = [];
-    if (Array.isArray(source.history)) {
-      for (const item of source.history.slice(-20)) {
-        if (!item || typeof item !== "object") continue;
-        const entry = item as { role?: unknown; content?: unknown };
-        if ((entry.role === "user" || entry.role === "assistant") && typeof entry.content === "string") {
-          const trimmed = entry.content.trim().slice(0, 2000);
-          if (trimmed) history.push({ role: entry.role, content: trimmed });
-        }
-      }
-    }
     return routeChat({
       text,
       taskTitle,
       currentStep,
       focusRunning: source.focusRunning === true,
-      history,
+      ...readChatContext(source),
+      completedSteps: activeTask(store.getState())?.completedSteps ?? [],
     }, loadAiConfig());
   });
   for (const [channel, mode] of [

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
+import { shouldAutoWelcome, welcomeFor, type ChatWelcome, type WelcomeAction } from "../../shared/chat-care";
 import { ACTIVITY_MS, activityChoices, activityPose, requestActivity, type ActivityKind } from "../../shared/activity";
 import { AMBIENT_GAP_MS, ambientAllowed, nextAmbientPose } from "../../shared/ambient";
-import type { ChatAction, ChatChoice, ChatTool } from "../../shared/chat-tool";
+import { chatDisplayMessage, chatMemoryForTask, rememberChat, type ChatFocus, type ChatMemory, type ChatAction, type ChatChoice, type ChatTool } from "../../shared/chat-tool";
 import { departureOccupancy, planDay, type DayPlan, type PlanBlock } from "../../shared/day-plan";
 import { poseFor, shouldHoldTimer, type TimerTouch } from "../../shared/interaction";
 import { classifyIntent, rejectionAfter } from "../../shared/intent";
@@ -28,6 +29,7 @@ import {
   type AppState,
   type HelpIntent,
   type InteractionState,
+  type LoadResult,
   type PetSettings,
   type Pose,
   type StepMode,
@@ -106,7 +108,7 @@ type ChatDraft =
 export type ChatLine =
   | { id: string; kind: "text"; role: "user" | "buddy"; text: string }
   | { id: string; kind: "plan"; text: string }
-  | { id: string; kind: "choices"; options: ChatChoice[] };
+  | { id: string; kind: "choices"; options: ChatChoice[]; consumed?: boolean };
 
 export interface TaskPanelModel {
   title: string;
@@ -243,6 +245,11 @@ export function useTaskStore() {
   const [chatLines, setChatLines] = useState<ChatLine[]>([]);
   const chatLinesRef = useRef<ChatLine[]>([]);
   const [chatBusy, setChatBusy] = useState(false);
+  const [chatFocus, setChatFocus] = useState<ChatFocus | null>(null);
+  const chatMemory = useRef<ChatMemory>({ taskId: null, history: [], contextSummary: "" });
+  const [chatWelcome, setChatWelcome] = useState<ChatWelcome | null>(null);
+  const welcomeUsed = useRef(false);
+  const manuallyOpened = useRef(false);
   const [tray, setTray] = useState(false);
   const stateRef = useRef<AppState | null>(null);
   const planReadyRef = useRef<DayPlan | null>(null);
@@ -269,43 +276,43 @@ export function useTaskStore() {
   useEffect(() => {
     let cancelled = false;
     void (async () => {
+      const bridge = window.desktopBuddy;
+      let loaded: LoadResult;
       try {
-        const bridge = window.desktopBuddy;
-        const loaded = bridge
-          ? await bridge.loadState()
-          : { state: createInitialAppState(), notice: null };
-        if (cancelled) return;
-        remember(loaded.state);
-        if (loaded.notice) setStatus({ text: loaded.notice, tone: "warn" });
-        const current = activeTask(loaded.state);
-        if (loaded.notice) {
-          setExpanded(true);
-        } else if (current && (current.status === "active" || current.status === "paused" || current.status === "completed")) {
-          if (current.status !== "completed" && (current.status === "paused" || current.currentStep.trim())) setAwaitingContinue(true);
-          setExpanded(true);
-        } else {
-          setExpanded(false);
-        }
-        if (bridge) {
-          const stored = await bridge.loadSettings();
-          if (!cancelled) {
-            rememberSettings(stored);
-            setTray(stored.tray);
-          }
-        }
+        loaded = bridge ? await bridge.loadState() : { state: createInitialAppState(), notice: null };
       } catch {
-        if (!cancelled) {
-          remember(createInitialAppState());
-          setExpanded(false);
-          setStatus({ text: "上次的进度没能读出来，可以从一个新任务开始。", tone: "warn" });
-        }
-      } finally {
-        if (!cancelled) setReady(true);
+        loaded = { state: createInitialAppState(), notice: "上次的进度没能读出来，先陪你待着。" };
       }
+      if (cancelled) return;
+      remember(loaded.state);
+      let stored: PetSettings & { tray?: boolean } = createDefaultPetSettings();
+      let preferenceNotice: string | null = null;
+      if (bridge) {
+        try {
+          stored = await bridge.loadSettings();
+        } catch {
+          stored = { ...stored, doNotDisturb: true };
+          preferenceNotice = "陪伴偏好没能读出来，先安静待着。";
+        }
+      }
+      if (cancelled) return;
+      rememberSettings(stored);
+      setTray(stored.tray ?? false);
+      const current = activeTask(loaded.state);
+      const welcome = welcomeFor(current);
+      if (!welcomeUsed.current) {
+        setChatWelcome(welcome);
+        setChatLines([
+          { id: newId(), kind: "text", role: "buddy", text: welcome.message },
+          ...(welcome.step ? [{ id: newId(), kind: "plan" as const, text: `上次这一步：${welcome.step}` }] : []),
+          ...([loaded.notice, preferenceNotice].filter((text): text is string => Boolean(text)).map((text) => ({ id: newId(), kind: "text" as const, role: "buddy" as const, text }))),
+        ]);
+      }
+      if (current && current.status !== "completed" && (current.status === "paused" || current.currentStep.trim())) setAwaitingContinue(true);
+      if (!manuallyOpened.current) setExpanded(shouldAutoWelcome(stored));
+      setReady(true);
     })();
-    return () => {
-      cancelled = true;
-    };
+    return () => { cancelled = true; };
   }, []);
 
   useEffect(() => {
@@ -619,6 +626,9 @@ export function useTaskStore() {
   };
 
   const beQuiet = () => {
+    setChatFocus(null);
+    setActivity(null);
+    setActivityEnded(false);
     setQuiet(true);
     setComfort(false);
     setWords(null);
@@ -639,6 +649,7 @@ export function useTaskStore() {
   };
 
   const openFromPet = () => {
+    manuallyOpened.current = true;
     const opening = expanded !== true;
     setExpanded(opening);
     if (!opening) return;
@@ -981,9 +992,44 @@ export function useTaskStore() {
 
   const pushLine = (line: ChatDraft) => {
     const next = { ...line, id: newId() } as ChatLine;
-    const updated = [...chatLinesRef.current, next].slice(-40);
-    chatLinesRef.current = updated;
-    setChatLines(updated);
+    setChatLines((items) => {
+      const updated = [...items, next].slice(-40);
+      chatLinesRef.current = updated;
+      return updated;
+    });
+  };
+
+  const respondToWelcome = async (action: WelcomeAction) => {
+    if (welcomeUsed.current || chatLock.current || busy || saving) return;
+    welcomeUsed.current = true;
+    setChatWelcome(null);
+    if (action === "quiet") {
+      beQuiet();
+      pushLine({ kind: "text", role: "buddy", text: "好呀，我在这儿安静待着。想聊时再叫我。" });
+      return;
+    }
+    if (action === "start") {
+      setQuiet(false);
+      pushLine({ kind: "text", role: "buddy", text: "好呀，你今天想做什么？" });
+      return;
+    }
+    const current = activeTask(stateRef.current);
+    if (!current?.currentStep.trim() || current.status === "completed") return;
+    chatLock.current = true;
+    setChatBusy(true);
+    try {
+      if (await continueTask()) {
+        pushLine({ kind: "text", role: "buddy", text: "好，从这一步接着来。先做多少，由你决定。" });
+        pushLine({ kind: "plan", text: current.currentStep });
+      } else {
+        welcomeUsed.current = false;
+        setChatWelcome(welcomeFor(activeTask(stateRef.current)));
+        pushLine({ kind: "text", role: "buddy", text: "这次没能保存，原来的位置还在。可以稍后再来。" });
+      }
+    } finally {
+      chatLock.current = false;
+      setChatBusy(false);
+    }
   };
 
   const reminderIso = (value: string): string | null => {
@@ -1189,22 +1235,20 @@ export function useTaskStore() {
     const trimmed = text.trim();
     const bridge = window.desktopBuddy;
     if (!trimmed || chatLock.current || busy || saving) return;
+    welcomeUsed.current = true;
+    setChatWelcome(null);
     chatLock.current = true;
     setChatBusy(true);
     try {
-      const history = chatLinesRef.current
-        .filter((line): line is Extract<ChatLine, { kind: "text" }> => line.kind === "text")
-        .slice(-20)
-        .map((line) => ({
-          role: line.role === "user" ? ("user" as const) : ("assistant" as const),
-          content: line.text,
-        }));
+      setChatFocus(null);
+      setChatLines((items) => items.map((line) => line.kind === "choices" ? { ...line, consumed: true } : line));
       pushLine({ kind: "text", role: "user", text: trimmed });
       if (!bridge) {
         pushLine({ kind: "text", role: "buddy", text: "请在桌面窗口里使用刘看山。" });
         return;
       }
       const current = activeTask(stateRef.current);
+      chatMemory.current = chatMemoryForTask(chatMemory.current, current?.id ?? null);
       let routed: ChatTool | null = null;
       try {
         routed = await bridge.routeChat({
@@ -1212,16 +1256,27 @@ export function useTaskStore() {
           taskTitle: current?.title ?? "",
           currentStep: current?.currentStep ?? "",
           focusRunning,
-          history,
+          history: chatMemory.current.history,
+          contextSummary: chatMemory.current.contextSummary,
+          completedSteps: current?.completedSteps ?? [],
         });
       } catch {
         routed = null;
       }
       if (!routed) {
-        pushLine({ kind: "text", role: "buddy", text: "这次没能判断你要做哪一件。" });
+        chatMemory.current = rememberChat(chatMemory.current, trimmed, { tool: "reply", args: {}, message: "" });
+        pushLine({ kind: "text", role: "buddy", text: "这次没接上。我还记着你刚才说的。" });
         return;
       }
-      if (routed.message) pushLine({ kind: "text", role: "buddy", text: routed.message });
+      chatMemory.current = rememberChat(chatMemory.current, trimmed, routed);
+      if (routed.tool === "reply") {
+        if (routed.replyKind === "support") beQuiet();
+        else if (routed.replyKind) setQuiet(false);
+      }
+      setChatFocus(routed.tool === "reply" && (routed.replyKind === "action" || routed.replyKind === "recap") ? routed.focus ?? null : null);
+      const message = chatDisplayMessage(routed);
+      if (message) pushLine({ kind: "text", role: "buddy", text: message });
+      if (routed.tool === "reply" && routed.message.trim()) return;
       if (routed.tool === "choose") {
         pushLine({ kind: "choices", options: routed.options });
       } else {
@@ -1235,10 +1290,14 @@ export function useTaskStore() {
 
   const chooseChat = async (option: ChatChoice) => {
     if (chatLock.current || busy || saving) return;
+    if (!chatLines.some((line) => line.kind === "choices" && !line.consumed && line.options.includes(option))) return;
     chatLock.current = true;
     setChatBusy(true);
     try {
+      setChatLines((items) => items.map((line) => line.kind === "choices" ? { ...line, consumed: true } : line));
+      setChatFocus(null);
       pushLine({ kind: "text", role: "user", text: option.label });
+      chatMemory.current = rememberChat(chatMemory.current, option.label, { tool: "reply", args: {}, message: "" });
       await runChatAction({ tool: option.tool, args: option.args } as ChatAction, option.label);
     } finally {
       chatLock.current = false;
@@ -1277,7 +1336,7 @@ export function useTaskStore() {
     const allowed = () => ambientAllowed({
       interaction,
       focusRunning,
-      quietCompanion: settings.companion === "quiet",
+      quietCompanion: settings.companion === "quiet" || quiet,
       reduceMotion: settings.reduceMotion,
       systemStill: media.matches,
       doNotDisturb: settings.doNotDisturb,
@@ -1300,6 +1359,7 @@ export function useTaskStore() {
     interaction,
     focusRunning,
     settings.companion,
+    quiet,
     settings.reduceMotion,
     settings.doNotDisturb,
     settings.hidden,
@@ -1717,9 +1777,12 @@ export function useTaskStore() {
     resting: interaction === "resting",
     chatLines,
     chatBusy,
+    chatFocus,
+    chatWelcome,
+    respondToWelcome,
     submitChat,
     chooseChat,
-    collapseChat: () => setExpanded(false),
+    collapseChat: () => { manuallyOpened.current = true; setExpanded(false); },
     openExpanded: () => setExpanded(true),
     settings,
     expanded: expanded === true,

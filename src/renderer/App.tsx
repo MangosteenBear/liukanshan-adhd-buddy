@@ -152,6 +152,9 @@ export function App() {
             }).then(setAiConfig).catch(() => undefined);
           }}
           onOpenConfig={() => setConfigOpen(true)}
+          welcome={store.chatWelcome}
+          onWelcome={(action) => void store.respondToWelcome(action)}
+          focus={store.chatFocus}
         />
       ))}
       {!store.expanded && !still && !store.settings.doNotDisturb && !store.settings.hidden && store.reminderBubble && (
